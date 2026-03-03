@@ -6,7 +6,7 @@ import torch.multiprocessing as mp
 import copy
 from torch.multiprocessing import Queue, Value, Process, Lock
 import os
-from queue import Empty,deque
+from queue import Empty, deque
 import gc
 import sys
 from rdkit import Chem
@@ -20,7 +20,6 @@ import logging
 from typing import List, Tuple, Dict, Optional
 import time
 
-
 def build_log():
     logging.basicConfig(
         level=logging.INFO,
@@ -32,10 +31,8 @@ def build_log():
     )
     return logging.getLogger(__name__)
 
-# ============== module variable for Processces use
 ATOM_CONFIG = { 'C': {'num': 6, 'max_bonds': 4}, }
 
-# build log
 log = build_log()
 
 CONFIG = {
@@ -43,13 +40,10 @@ CONFIG = {
     "numMCTSSims": 300,
     "cpuct": 1.0,
     "temp": 1.0,
-
     "batch_size": 128,
-
     "input_dim": 5,
     "hidden_dim": 128,
     "num_layers": 6,
-
     "value_weight": 0.5,
     "grad_clip": 1.0,
     "num_epochs": 200,
@@ -118,8 +112,6 @@ def execute_action(mol: Chem.Mol, action: tuple[int, str]) -> Chem.Mol:
         raise ValueError(f"Invalid molecular structure: {str(e)}")
     return Chem.RemoveHs(new_mol, sanitize=False)
 
-
-# -------------------------- 数据处理与模型定义（完全保留原始逻辑） --------------------------
 def smiles_to_pyg_data(smiles: str, device: torch.device) -> Data:
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
@@ -334,7 +326,6 @@ class AlphaZeroMolGCN(torch.nn.Module):
         V = self.value_head(global_feat)
         return P_split, V
 
-# -------------------------- 进程函数 --------------------------
 def worker_process(
     worker_id: int,
     total_mol_count: Value,
@@ -344,11 +335,9 @@ def worker_process(
     args: dict
 ):
     gpu_id = worker_id % torch.cuda.device_count() if torch.cuda.is_available() else -1
-    # device = torch.device(f"cuda:{gpu_id}" if gpu_id != -1 and torch.cuda.is_available() else "cpu")
     device = torch.device("cuda:0")
     log.info(f"Worker {worker_id} initialized with device: {device}")
 
-    # load newest model from main process 
     nnet = AlphaZeroMolGCN(
         input_dim=CONFIG["input_dim"],
         hidden_dim=CONFIG["hidden_dim"],
@@ -366,14 +355,10 @@ def worker_process(
     local_smi_reward = []
 
     while True:
-        #  generate one mol
         mol_exp, smiles, reward = generate_one_mol(mcts, args, device, worker_id)
         local_exp.extend(mol_exp)
         local_smi_reward.append((smiles, reward))
 
-        # log.info(f"Worker {worker_id} generated molecule: {smiles}, reward={reward:.4f}")
-
-        # count mols num (global) with lock
         with total_mol_count.get_lock():
             total_mol_count.value += 1
             current_total = total_mol_count.value
@@ -382,7 +367,6 @@ def worker_process(
                 stop_flag.value = True
                 break
 
-    # send exp to main process
     exp_queue.put((worker_id, local_smi_reward, local_exp))
     log.info(f"Worker {worker_id} sending {len(local_exp)} experiences")
 
@@ -391,12 +375,9 @@ def worker_process(
     del mcts 
     del local_exp 
     del local_smi_reward
-    gc.collect()  # 强制垃圾回收
-
-
+    gc.collect()
 
 def generate_one_mol(mcts: MCTS, args: dict, device: torch.device, worker_id: int) -> Tuple[list, str, float]:
-    """生成一个分子，返回经验、SMILES、奖励（完全保留原始逻辑）"""
     mol = init_methane()
     step = 0
     mol_exp = []
@@ -404,7 +385,6 @@ def generate_one_mol(mcts: MCTS, args: dict, device: torch.device, worker_id: in
         mcts.reset()
         probs, valid_actions = mcts.get_action_prob(mol, step, temp=args["temp"])
         if not valid_actions:
-            # log.warning(f"Worker {worker_id} no valid actions at step {step}, stopping molecule generation")
             break
 
         current_smiles = Chem.MolToSmiles(mol)
@@ -415,31 +395,25 @@ def generate_one_mol(mcts: MCTS, args: dict, device: torch.device, worker_id: in
             if 0 <= heavy_idx < data.x.shape[0]:
                 pi[heavy_idx] = prob
 
-        # 执行动作生成下一个分子
         action_idx = np.random.choice(len(valid_actions), p=probs)
         mol = execute_action(mol, valid_actions[action_idx])
         step += 1
 
-        # 计算奖励，经验存入本地内存（转CPU避免GPU张量序列化问题）
         reward = calculate_reward(mol, args)
         z = torch.tensor([reward], dtype=torch.float32)
         mol_exp.append((data.cpu(), pi.cpu(), z.cpu()))
     
-    # log.info(f"Worker {worker_id} generate mol: {current_smiles}")
-
     final_smiles = Chem.MolToSmiles(mol)
     return mol_exp, final_smiles, reward
 
-# -------------------------- 主进程逻辑（经验全程内存缓存，仅保存模型） --------------------------
 def train_nnet(
     nnet: torch.nn.Module,
-    total_experience: list,  # 内存经验列表
+    total_experience: list,
     args: dict,
     optimizer: torch.optim.Optimizer,
     device: torch.device
 ) -> float:
 
-    """训练神经网络（完全保留原始逻辑）"""
     nnet.train()
     total_loss = 0.0
     np.random.shuffle(total_experience)
@@ -454,7 +428,6 @@ def train_nnet(
         batch_exp = total_experience[batch_idx * batch_size : (batch_idx + 1) * batch_size]
         datas, pis, zs = zip(*batch_exp)
 
-        # CPU→GPU批量转移（训练时才转移，节省内存）
         datas_gpu = [d.to(device) for d in datas]
         pis_gpu = torch.cat(pis).to(device)
         zs_gpu = torch.cat(zs).to(device)
@@ -463,12 +436,10 @@ def train_nnet(
         P_split, V = nnet(batch)
         batch_P = torch.cat(P_split, dim=0)
 
-        # 计算损失
         policy_loss = torch.nn.functional.cross_entropy(batch_P, pis_gpu)
         value_loss = torch.nn.functional.mse_loss(V.squeeze(), zs_gpu)
         total_loss_batch = policy_loss + args["value_weight"] * value_loss
 
-        # 反向传播优化
         optimizer.zero_grad()
         total_loss_batch.backward()
         torch.nn.utils.clip_grad_norm_(nnet.parameters(), args["grad_clip"])
@@ -480,9 +451,7 @@ def train_nnet(
     log.info(f"Training completed: average loss = {avg_loss:.4f}")
     return avg_loss
 
-
 def main():
-    # 初始化多进程环境（torch推荐spawn，适配GPU）
     if mp.get_start_method(allow_none=True) != 'spawn':
          mp.set_start_method('spawn', force=True)
 
@@ -490,14 +459,10 @@ def main():
 
     log.info(f"Multiprocessing start method: {mp.get_start_method()}")
 
-
-
-    # 主进程训练设备
     main_device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     log.info(f"Main process training device: {main_device}")
     log.info(f"Available GPUs: {torch.cuda.device_count()}")
 
-    # 初始化主模型和优化器
     main_nnet = AlphaZeroMolGCN(
         input_dim=CONFIG["input_dim"],
         hidden_dim=CONFIG["hidden_dim"],
@@ -514,26 +479,21 @@ def main():
         gamma=0.5
     )
 
-    # open file for smi and reward, save each epoch
     ofile_smi_reward = open('generated_mols.txt', 'w')
 
-    # make exprience queue
     experience_pool = deque(maxlen=CONFIG["exp_pool_size"])
 
-    # 训练循环（每个epoch：生成分子→收集经验→训练→保存最新模型）
     for epoch in range(CONFIG["num_epochs"]):
         log.info("="*60)
         log.info(f"Starting epoch {epoch + 1}/{CONFIG['num_epochs']}")
         log.info("="*60)
 
-        # 初始化共享变量和经验队列（每个epoch重置）
-        total_mol_count = Value('i', 0)  # 全局分子计数（共享内存）
-        total_put_count = Value('i', 0)  # 全局分子计数（共享内存）
-        stop_flag = Value('b', False)    # 停止生成标志（共享内存）
-        exp_queue = manager.Queue()              # 经验传输队列（仅内存）
+        total_mol_count = Value('i', 0)
+        total_put_count = Value('i', 0)
+        stop_flag = Value('b', False)
+        exp_queue = manager.Queue()
         processes = []
 
-        # start n processes 
         for worker_id in range(1, CONFIG["num_workers"] + 1):
             p = Process(
                 target=worker_process,
@@ -544,7 +504,6 @@ def main():
             processes.append(p)
             log.info(f"Started Worker {worker_id} (PID: {p.pid})")
 
-        # check total mols generated
         while True:
             with total_mol_count.get_lock():
                 current_total = total_mol_count.value
@@ -553,20 +512,17 @@ def main():
                 stop_flag.value = True
                 log.info(f"Target molecule count reached: {current_total}/{CONFIG['nmols_epoch']}")
                 break
-            time.sleep(0.5)  # 短轮询，避免CPU占用过高
+            time.sleep(0.5)
 
-        # synchronize all processces 
         for idx, p in enumerate(processes):
             p.join()
             log.info(f"-- ChildProcess Worker {idx} exit")
         time.sleep(1)
 
-        # check send exp done
         queue_size = exp_queue.qsize()
         log.info(f"=== Got {queue_size} Process Data")
         time.sleep(0.5)
 
-        # -------------------------- collect exp --------------------------
         received_smi_reward = []
         log.info(f"=== MainProcess | Receive Worker data ...")
         while True:
@@ -579,26 +535,22 @@ def main():
                 log.info(f"=== Queue is Empty Now")
                 break
 
-        # save generated smi and reward to file
         for mol in received_smi_reward:
             smi, reward = mol
             ofile_smi_reward.write(f"{epoch} {smi} {reward}\n")
             ofile_smi_reward.flush()
         log.info('generated mols in epoch-{epoch} has been writed to file')
 
-        # -------------------------- train and save model --------------------------
         log.info(f"Collected experience pool size: {len(experience_pool)}")
         avg_loss = train_nnet(main_nnet, list(experience_pool), CONFIG, optimizer, main_device)
         scheduler.step()
 
-        # save newest model 
         torch.save(main_nnet.state_dict(), CONFIG["model_save_path"])
         log.info(f"Epoch {epoch + 1} - Latest model saved to {CONFIG['model_save_path']}")
 
         torch.cuda.empty_cache()
         del exp_queue
         gc.collect()
-
 
 if __name__ == "__main__":
     main()
