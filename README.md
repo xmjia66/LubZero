@@ -48,6 +48,3 @@ Key improvements:
 - Three-phase training strategy: high LogP → balanced → high QED
 
 This is the version closest to practical use in lead-optimization or property-directed molecule generation tasks.
-
-## Repository Structure
-
